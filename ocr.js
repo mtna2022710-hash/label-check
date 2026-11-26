@@ -1,0 +1,247 @@
+/* ラベル読み取り：受注番号・行番号（黒四角の白抜き数字）・入数
+   ラベルの配置（ラベルの外枠を 0〜1 とした位置）
+     上段の左：受注番号「123456789 −」と、その右の黒四角に行番号
+     右下　　：入数の数字
+*/
+const LabelOCR = (() => {
+  let worker = null, ready = null;
+
+  function init(onProgress) {
+    if (ready) return ready;
+    ready = (async () => {
+      worker = await Tesseract.createWorker('eng', 1, { logger: m => onProgress && onProgress(m) });
+      await worker.setParameters({ tessedit_char_whitelist: '0123456789-', tessedit_pageseg_mode: '7' });
+    })();
+    return ready;
+  }
+
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+
+  function grayOf(c) {
+    const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    const g = new Uint8ClampedArray(c.width * c.height);
+    for (let i = 0, j = 0; i < data.length; i += 4, j++) g[j] = (data[i] * 299 + data[i + 1] * 587 + data[i + 2] * 114) / 1000;
+    return g;
+  }
+  function otsu(g) {
+    const hist = new Array(256).fill(0); for (const v of g) hist[v]++;
+    const total = g.length; let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, best = 0, t = 128;
+    for (let i = 0; i < 256; i++) {
+      wB += hist[i]; if (!wB) continue; const wF = total - wB; if (!wF) break;
+      sumB += i * hist[i]; const mB = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mB - mF) ** 2;
+      if (v > best) { best = v; t = i; }
+    }
+    return t;
+  }
+  // 白黒にした配列（1=黒）
+  function binarize(c) { const g = grayOf(c), t = otsu(g), b = new Uint8Array(g.length); for (let i = 0; i < g.length; i++) b[i] = g[i] <= t ? 1 : 0; return { w: c.width, h: c.height, b }; }
+  function binToCanvas(bin, x0 = 0, x1 = bin.w, invert = false) {
+    const w = x1 - x0, c = mk(w + 40, bin.h + 40), ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    for (let y = 0; y < bin.h; y++) for (let x = x0; x < x1; x++) {
+      let d = bin.b[y * bin.w + x]; if (invert) d = 1 - d;
+      const k = ((y + 20) * c.width + (x - x0 + 20)) * 4; const v = d ? 0 : 255;
+      img.data[k] = img.data[k + 1] = img.data[k + 2] = v; img.data[k + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0); return c;
+  }
+  function cropScaled(src, sx, sy, sw, sh, outH) {
+    const scale = outH / sh, c = mk(sw * scale, outH);
+    const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height); return c;
+  }
+
+  // ダンボールの上の白いラベルの外枠を探す（見つからなければ画像全体）
+  function findLabelBox(src) {
+    const W = src.width, H = src.height, s = 200 / Math.max(W, H), w = Math.round(W * s), h = Math.round(H * s);
+    const c = mk(w, h); c.getContext('2d').drawImage(src, 0, 0, w, h);
+    const g = grayOf(c), seen = new Uint8Array(w * h);
+    // 明るい側をもう一度分けて、白いラベルと明るめのダンボールを区別する
+    let t = otsu(g);
+    const hi = g.filter(v => v > t);
+    if (hi.length > 50) {
+      const t2 = otsu(hi); let a = 0, na = 0, bsum = 0, nb = 0;
+      for (const v of hi) { if (v > t2) { a += v; na++; } else { bsum += v; nb++; } }
+      if (na && nb && a / na - bsum / nb > 35) t = t2;
+    }
+    let best = null;
+    for (let i = 0; i < w * h; i++) {
+      if (seen[i] || g[i] <= t) continue;
+      const q = [i]; seen[i] = 1; let n = 0, x0 = w, y0 = h, x1 = 0, y1 = 0;
+      while (q.length) {
+        const p = q.pop(), x = p % w, y = (p / w) | 0; n++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const nb of [p - 1, p + 1, p - w, p + w]) {
+          if (nb < 0 || nb >= w * h || seen[nb]) continue;
+          if ((nb === p - 1 && x === 0) || (nb === p + 1 && x === w - 1)) continue;
+          if (g[nb] > t) { seen[nb] = 1; q.push(nb); }
+        }
+      }
+      if (!best || n > best.n) best = { n, x0, y0, x1, y1 };
+    }
+    if (!best || (best.x1 - best.x0) * (best.y1 - best.y0) < w * h * 0.15) return { x: 0, y: 0, w: W, h: H };
+    return { x: best.x0 / s, y: best.y0 / s, w: (best.x1 - best.x0 + 1) / s, h: (best.y1 - best.y0 + 1) / s };
+  }
+
+  // 上段の帯の中で、黒四角（行番号）の左右の位置を探す
+  function findBlackBox(bin) {
+    const { w, h, b } = bin, dark = [];
+    for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < h; y++) n += b[y * w + x]; dark.push(n / h > 0.45); }
+    const runs = []; let s = -1;
+    for (let x = 0; x <= w; x++) {
+      const d = x < w && dark[x];
+      if (d && s < 0) s = x;
+      if (!d && s >= 0) { if (x - s > w * 0.012) runs.push([s, x]); s = -1; }
+    }
+    const merged = [];
+    for (const r of runs) { const last = merged[merged.length - 1]; if (last && r[0] - last[1] < w * 0.05) last[1] = r[1]; else merged.push([...r]); }
+    // 受注番号の右にある、幅がそれなりの黒い塊
+    const cands = merged.filter(r => r[0] > w * 0.3 && r[1] - r[0] > h * 0.5);
+    return cands.length ? cands[0] : null;
+  }
+
+  // 数字の形の見本（黒＝1, 20x30）
+  let TPL = null;
+  function templates() {
+    if (TPL) return TPL;
+    TPL = {};
+    for (const d of '0123456789') {
+      const c = mk(160, 180), ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 160, 180); ctx.fillStyle = '#000';
+      ctx.font = 'bold 130px Arial, Helvetica, sans-serif'; ctx.textBaseline = 'top'; ctx.fillText(d, 20, 10);
+      const bin = binarize(c); TPL[d] = normalize(bin, bboxOf(bin));
+    }
+    return TPL;
+  }
+  function bboxOf(bin) { let x0 = bin.w, y0 = bin.h, x1 = -1, y1 = -1; for (let y = 0; y < bin.h; y++) for (let x = 0; x < bin.w; x++) if (bin.b[y * bin.w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return x1 < 0 ? null : { x0, y0, x1, y1 }; }
+  function normalize(bin, bb) {
+    const out = new Uint8Array(20 * 30), bw = bb.x1 - bb.x0 + 1, bh = bb.y1 - bb.y0 + 1;
+    for (let y = 0; y < 30; y++) for (let x = 0; x < 20; x++) {
+      const sx = bb.x0 + Math.min(bw - 1, Math.floor((x + 0.5) * bw / 20)), sy = bb.y0 + Math.min(bh - 1, Math.floor((y + 0.5) * bh / 30));
+      out[y * 20 + x] = bin.b[sy * bin.w + sx];
+    }
+    return out;
+  }
+  // 細い罫線を消す（白黒の「開く」処理）
+  function opening(bin, r) {
+    const { w, h, b } = bin, er = new Uint8Array(w * h), out = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let all = 1; for (let dy = -r; dy <= r && all; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h || !b[yy * w + xx]) { all = 0; break; } }
+      er[y * w + x] = all;
+    }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let any = 0; for (let dy = -r; dy <= r && !any; dy++) for (let dx = -r; dx <= r; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < w && yy < h && er[yy * w + xx]) { any = 1; break; } }
+      out[y * w + x] = any;
+    }
+    return { w, h, b: out };
+  }
+  // 黒四角の中の白抜き数字を読む
+  function readBoxDigits(bin, box) {
+    const [s, e] = box, w = e - s, h = bin.h, inv = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) inv[y * w + x] = 1 - bin.b[y * bin.w + s + x];
+    return readInk({ w, h, b: inv }, 0.3);
+  }
+  // 黒＝1 の画像から、太い数字だけを形で読む（細い線は消す）
+  function readInk(img, minH, rDiv = 60) {
+    const { w, h } = img;
+    const op = opening(img, Math.max(1, Math.round(h / rDiv)));
+    const seen = new Uint8Array(w * h), comps = [];
+    for (let i = 0; i < w * h; i++) {
+      if (seen[i] || !op.b[i]) continue;
+      const q = [i]; seen[i] = 1; const pts = []; let x0 = w, y0 = h, x1 = 0, y1 = 0;
+      while (q.length) {
+        const p = q.pop(), x = p % w, y = (p / w) | 0; pts.push(p);
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const nb of [p - 1, p + 1, p - w, p + w]) {
+          if (nb < 0 || nb >= w * h || seen[nb]) continue;
+          if ((nb === p - 1 && x === 0) || (nb === p + 1 && x === w - 1)) continue;
+          if (op.b[nb]) { seen[nb] = 1; q.push(nb); }
+        }
+      }
+      if (x0 > 0 && y0 > 0 && x1 < w - 1 && y1 < h - 1 && (y1 - y0) > h * minH && (x1 - x0) < w * 0.8 && (x1 - x0) < (y1 - y0) * 1.1) comps.push({ x0, y0, x1, y1, pts });
+    }
+    comps.sort((a, b) => a.x0 - b.x0);
+    const T = templates(); let digits = '', minScore = 1, minMargin = 1;
+    for (const c of comps) {
+      const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1, sub = new Uint8Array(cw * ch);
+      for (const p of c.pts) sub[((p / w | 0) - c.y0) * cw + (p % w - c.x0)] = 1;
+      const n = normalize({ w: cw, h: ch, b: sub }, { x0: 0, y0: 0, x1: cw - 1, y1: ch - 1 });
+      let best = null, second = 0;
+      for (const d in T) { let m = 0; for (let k = 0; k < 600; k++) m += n[k] === T[d][k] ? 1 : 0; const sc = m / 600; if (!best || sc > best.sc) { if (best) second = Math.max(second, best.sc); best = { d, sc }; } else second = Math.max(second, sc); }
+      digits += best.d; minScore = Math.min(minScore, best.sc); minMargin = Math.min(minMargin, best.sc - second);
+    }
+    return digits ? { digits, score: minScore, margin: minMargin } : null;
+  }
+
+  async function ocrDigits(canvas) {
+    const { data } = await worker.recognize(canvas);
+    return (data.text || '').replace(/\s+/g, '');
+  }
+
+  // 1枚の画像（canvas）からラベルを読む
+  async function readLabel(src, debug) {
+    await init();
+    const lb = findLabelBox(src);
+    // 上段（受注番号と黒四角）：ラベル上部を広めに切り出し、上下の太い罫線にはさまれた帯を探す
+    const strip = cropScaled(src, lb.x, lb.y, lb.w * 0.6, lb.h * 0.26, 320);
+    const sb = binarize(strip);
+    const band = findTopBand(sb);
+    const tb = sliceRows(sb, band[0], band[1]);
+    const box = findBlackBox(tb);
+    let order = null, line = null, lineScore = 0, qty = null, rawOrder = '', rawQty = '';
+    if (box) {
+      const x0 = firstPaperCol(tb, box[0]);
+      rawOrder = await ocrDigits(binToCanvas(tb, x0, box[0]));
+      const m = rawOrder.match(/\d{9}/); if (m) order = m[0];
+      const ld = readBoxDigits(tb, box); if (ld && ld.score > 0.7) { line = Number(ld.digits); lineScore = ld.score; }
+    }
+    const top = binToCanvas(tb);
+    // 右下（入数）
+    const q = cropScaled(src, lb.x + lb.w * 0.855, lb.y + lb.h * 0.72, lb.w * 0.14, lb.h * 0.26, 240);
+    const qb = binarize(q);
+    // 枠線が入っても読めるよう、外周の黒い縁を消す
+    const qt = trimEdges(qb);
+    rawQty = await ocrDigits(binToCanvas(qt));
+    const mq = rawQty.replace(/-/g, '').match(/\d{1,4}/);
+    // 文字読み取りと、数字の形での読み取りが一致したときだけ入数とする（数え間違いを防ぐ）
+    const qs = readInk(qt, 0.12, 160);
+    if (qs && ((qs.score >= 0.82 && qs.margin >= 0.03) || (mq && qs.score > 0.72 && qs.digits === mq[0]))) qty = Number(qs.digits);
+    rawQty += ` / 形:${qs ? qs.digits + '(' + qs.score.toFixed(2) + ',' + qs.margin.toFixed(2) + ')' : '-'}`;
+    if (debug) debug({ label: lb, box, rawOrder, rawQty, top, q });
+    return { order, orderDigits: rawOrder.replace(/\D/g, ''), line, qty, lineScore };
+  }
+  // 行ごとの黒の割合から、横の太い罫線を見つけ、いちばん上の段（罫線と罫線のあいだ）を返す
+  function findTopBand(bin) {
+    const { w, h, b } = bin, rule = [];
+    for (let y = 0; y < h; y++) { let n = 0; for (let x = 0; x < w; x++) n += b[y * w + x]; rule.push(n / w > 0.5); }
+    const lines = []; let s = -1;
+    for (let y = 0; y <= h; y++) { const r = y < h && rule[y]; if (r && s < 0) s = y; if (!r && s >= 0) { lines.push([s, y]); s = -1; } }
+    // 罫線どうしの間で、高さがほどよい最初の帯（ラベル高さの5〜15％ ≒ この帯の20〜60％）
+    for (let i = 0; i < lines.length - 1; i++) {
+      const top = lines[i][1], bot = lines[i + 1][0], hh = bot - top;
+      if (hh > h * 0.18 && hh < h * 0.62) return [top + 1, bot - 1];
+    }
+    // 見つからなければ、上から15％〜55％あたり
+    return [Math.round(h * 0.08), Math.round(h * 0.52)];
+  }
+  function sliceRows(bin, y0, y1) { const { w } = bin, h = Math.max(1, y1 - y0); return { w, h, b: bin.b.slice(y0 * w, (y0 + h) * w) }; }
+  // 左端のダンボールなど（ほぼ黒い列）を飛ばして、紙の部分が始まる列
+  function firstPaperCol(bin, limit) {
+    const { w, h, b } = bin;
+    for (let x = 0; x < limit; x++) { let n = 0; for (let y = 0; y < h; y++) n += b[y * w + x]; if (n / h < 0.3) return x; }
+    return 0;
+  }
+  function trimEdges(bin) {
+    const { w, h } = bin, b = bin.b.slice();
+    // 縁に触れている黒（罫線）を消す
+    const stack = [];
+    for (let x = 0; x < w; x++) { stack.push(x, (h - 1) * w + x); }
+    for (let y = 0; y < h; y++) { stack.push(y * w, y * w + w - 1); }
+    while (stack.length) { const p = stack.pop(); if (p < 0 || p >= w * h || !b[p]) continue; b[p] = 0; const x = p % w; if (x > 0) stack.push(p - 1); if (x < w - 1) stack.push(p + 1); stack.push(p - w, p + w); }
+    return { w, h, b };
+  }
+
+  return { init, readLabel, _dbg: { readInk, trimEdges, binarize, opening } };
+})();
