@@ -15,7 +15,10 @@ const LabelOCR = (() => {
     return ready;
   }
 
-  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); return c; };
+  // 作業用の画像は1回の読み取りごとに片づける（iPhoneは画像用メモリが少なく、溜まると真っ黒になって読めなくなる）
+  let made = [];
+  const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); made.push(c); return c; };
+  function freeAll(keep) { for (const c of made) if (!keep || !keep.includes(c)) { c.width = 0; c.height = 0; } made = []; }
 
   function grayOf(c) {
     const { data } = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
@@ -185,6 +188,11 @@ const LabelOCR = (() => {
 
   // 1枚の画像（canvas）からラベルを読む
   async function readLabel(src, debug) {
+    try { return await readLabelInner(src, debug); }
+    finally { freeAll(debug ? keepForDebug : null); keepForDebug = null; }
+  }
+  let keepForDebug = null;
+  async function readLabelInner(src, debug) {
     await init();
     const lb = findLabelBox(src);
     // 上段（受注番号と黒四角）：ラベル上部を広めに切り出し、上下の太い罫線にはさまれた帯を探す
@@ -215,7 +223,7 @@ const LabelOCR = (() => {
     const qs = readInk(qt, 0.12, 160);
     if (qs && ((qs.score >= 0.82 && qs.margin >= 0.03) || (mq && qs.score > 0.72 && qs.digits === mq[0]))) qty = Number(qs.digits);
     rawQty += ` / 形:${qs ? qs.digits + '(' + qs.score.toFixed(2) + ',' + qs.margin.toFixed(2) + ')' : '-'}`;
-    if (debug) debug({ label: lb, box, rawOrder, shapeOrder, rawQty, top, q });
+    if (debug) { keepForDebug = [top, q]; debug({ label: lb, box, rawOrder, shapeOrder, rawQty, top, q }); }
     return { order, orderDigits: rawOrder.replace(/\D/g, ''), shapeOrder, line, qty, lineScore };
   }
   // 行ごとの黒の割合から、横の太い罫線を見つけ、いちばん上の段（罫線と罫線のあいだ）を返す

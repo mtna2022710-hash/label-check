@@ -177,7 +177,7 @@ async function openScan() {
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
   $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
   } catch (e) { setHint('カメラを使えませんでした。設定でカメラを許可してください'); return; }
   const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
   setHint('読み取りの準備をしています…（初回は少し時間がかかります）');
@@ -197,16 +197,41 @@ function grabGuide() {
   let sx = (g.left - vr.left - ox) / sc - g.width / sc * m, sy = (g.top - vr.top - oy) / sc - g.height / sc * m;
   let sw = g.width / sc * (1 + 2 * m), sh = g.height / sc * (1 + 2 * m);
   sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
-  const c = document.createElement('canvas'); c.width = Math.round(sw); c.height = Math.round(sh);
+  // 同じ1枚の作業用画像を使い回し、幅は最大1400pxに縮める（メモリを食わないように）
+  const k = Math.min(1, 1400 / sw), c = grabCanvas;
+  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
   c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height); return c;
 }
+const grabCanvas = document.createElement('canvas');
 async function loop() {
+  let fails = 0;
   while (running) {
+    if (document.hidden) { await new Promise(r => setTimeout(r, 500)); continue; }
+    // カメラが止まっていたら（映像が来ない・止められた）立ち上げ直す
+    const tr = stream && stream.getVideoTracks()[0], v = $('video');
+    if (!tr || tr.readyState === 'ended' || tr.muted || !v.videoWidth || v.paused) { await restartCamera(); continue; }
     const c = grabGuide();
-    if (c) { lastW = c.width; try { handle(await LabelOCR.readLabel(c)); } catch (e) { console.error(e); } }
+    if (c) {
+      lastW = c.width;
+      try { handle(await LabelOCR.readLabel(c)); fails = 0; }
+      catch (e) { console.error(e); if (++fails >= 5) { fails = 0; await restartCamera(); } }
+    }
     await new Promise(r => setTimeout(r, 120));
   }
 }
+let restarting = false;
+async function restartCamera() {
+  if (restarting || !running) return; restarting = true;
+  try {
+    setHint('カメラを立ち上げ直しています…');
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
+    const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
+    setHint('ラベルを枠に合わせてください');
+  } catch (e) { setHint('カメラを使えませんでした。閉じてもう一度開いてください'); await new Promise(r => setTimeout(r, 1500)); }
+  finally { restarting = false; }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && running) { const v = $('video'); v.play().catch(() => {}); } });
 // 読んだ数字の並びに、データにある受注番号が含まれていればそれを使う（罫線が数字に読まれても大丈夫なように）
 function resolveOrder(r) {
   const K = knownOrders();
