@@ -181,18 +181,20 @@ const LabelOCR = (() => {
     return digits ? { digits, score: minScore, margin: minMargin } : null;
   }
 
+  let uses = 0;
   async function ocrDigits(canvas) {
     const { data } = await worker.recognize(canvas);
+    if (++uses >= 150) { uses = 0; const w = worker; ready = null; worker = null; w.terminate().catch(() => {}); }
     return (data.text || '').replace(/\s+/g, '');
   }
 
   // 1枚の画像（canvas）からラベルを読む
-  async function readLabel(src, debug) {
-    try { return await readLabelInner(src, debug); }
+  async function readLabel(src, debug, opts) {
+    try { return await readLabelInner(src, debug, opts || {}); }
     finally { freeAll(debug ? keepForDebug : null); keepForDebug = null; }
   }
   let keepForDebug = null;
-  async function readLabelInner(src, debug) {
+  async function readLabelInner(src, debug, opts) {
     await init();
     const lb = findLabelBox(src);
     // 上段（受注番号と黒四角）：ラベル上部を広めに切り出し、上下の太い罫線にはさまれた帯を探す
@@ -204,11 +206,13 @@ const LabelOCR = (() => {
     let order = null, line = null, lineScore = 0, qty = null, rawOrder = '', rawQty = '', shapeOrder = '';
     if (box) {
       const x0 = firstPaperCol(tb, box[0]);
-      rawOrder = await ocrDigits(binToCanvas(tb, x0, box[0]));
-      const m = rawOrder.match(/\d{9}/); if (m) order = m[0];
-      // 数字の形でも読む（カメラ映像で文字読み取りが外れても拾えるように）
+      // まず数字の形で読む。データにある受注番号と一致すれば、重い文字読み取りは省く
       const os = readInk(sliceCols(tb, x0, box[0]), 0.3, 120);
       if (os) shapeOrder = os.digits;
+      if (!(opts.known && opts.known.has(shapeOrder))) {
+        rawOrder = await ocrDigits(binToCanvas(tb, x0, box[0]));
+        const m = rawOrder.match(/\d{9}/); if (m) order = m[0];
+      }
       const ld = readBoxDigits(tb, box); if (ld && ld.score > 0.7) { line = Number(ld.digits); lineScore = ld.score; }
     }
     const top = binToCanvas(tb);
@@ -217,10 +221,11 @@ const LabelOCR = (() => {
     const qb = binarize(q);
     // 枠線が入っても読めるよう、外周の黒い縁を消す
     const qt = trimEdges(qb);
-    rawQty = await ocrDigits(binToCanvas(qt));
+    const qs0 = readInk(qt, 0.12, 160), sure = qs0 && qs0.score >= 0.82 && qs0.margin >= 0.03;
+    if (!sure) rawQty = await ocrDigits(binToCanvas(qt));
     const mq = rawQty.replace(/-/g, '').match(/\d{1,4}/);
     // 文字読み取りと、数字の形での読み取りが一致したときだけ入数とする（数え間違いを防ぐ）
-    const qs = readInk(qt, 0.12, 160);
+    const qs = qs0;
     if (qs && ((qs.score >= 0.82 && qs.margin >= 0.03) || (mq && qs.score > 0.72 && qs.digits === mq[0]))) qty = Number(qs.digits);
     rawQty += ` / 形:${qs ? qs.digits + '(' + qs.score.toFixed(2) + ',' + qs.margin.toFixed(2) + ')' : '-'}`;
     if (debug) { keepForDebug = [top, q]; debug({ label: lb, box, rawOrder, shapeOrder, rawQty, top, q }); }

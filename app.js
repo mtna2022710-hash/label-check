@@ -172,14 +172,16 @@ function beep(ok) {
 function flash(kind) { const f = $('flash'); f.className = 'flash ' + kind; setTimeout(() => f.className = 'flash', 350); }
 
 /* ---------- カメラ ---------- */
-let lastBad = null, lastW = 0, stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
+let lastT = -1, lastTAt = Date.now(), lastBad = null, lastW = 0, stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
 async function openScan() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
   $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…');
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
   } catch (e) { setHint('カメラを使えませんでした。設定でカメラを許可してください'); return; }
-  const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
+  const v = $('video'); v.srcObject = stream; laidOut = ''; v.onloadedmetadata = v.onresize = () => { laidOut = ''; layoutVideo(); };
+  await v.play().catch(() => {}); layoutVideo(); lastTAt = Date.now();
   setHint('読み取りの準備をしています…（初回は少し時間がかかります）');
   await LabelOCR.init();
   setHint('ラベルを枠に合わせてください'); updateCount();
@@ -189,10 +191,22 @@ function closeScan() { running = false; if (stream) stream.getTracks().forEach(t
 function setHint(t) { $('hint').textContent = t; }
 function updateCount() { const t = tally(), list = current(); $('scan-count').textContent = `${list.filter(r => stateOf(r, t) === 'done').length} / ${list.length}行`; }
 
+// 映像の大きさを自分で計算して、画面いっぱい（はみ出す分は切る）に置く。
+// Safariが「画面いっぱいに広げる」指定を無視して左右に黒い帯が出ることがあるため。
+let laidOut = '';
+function layoutVideo() {
+  const v = $('video'), vw = v.videoWidth, vh = v.videoHeight; if (!vw) return;
+  const sc0 = $('scan'), W = sc0.clientWidth || window.innerWidth, H = sc0.clientHeight || window.innerHeight, key = `${vw}x${vh}@${W}x${H}`;
+  if (key === laidOut) return; laidOut = key;
+  const sc = Math.max(W / vw, H / vh), w = vw * sc, h = vh * sc;
+  Object.assign(v.style, { width: `${w}px`, height: `${h}px`, left: `${(W - w) / 2}px`, top: `${(H - h) / 2}px` });
+}
+window.addEventListener('resize', () => { laidOut = ''; layoutVideo(); });
 function grabGuide() {
-  const v = $('video'), g = $('guide').getBoundingClientRect(), vr = v.getBoundingClientRect();
-  const vw = v.videoWidth, vh = v.videoHeight; if (!vw) return null;
-  const sc = Math.max(vr.width / vw, vr.height / vh), ox = (vr.width - vw * sc) / 2, oy = (vr.height - vh * sc) / 2;
+  const v = $('video'); layoutVideo();
+  const g = $('guide').getBoundingClientRect(), vr = v.getBoundingClientRect();
+  const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vr.width) return null;
+  const sc = vr.width / vw, ox = 0, oy = 0;
   const m = 0.06; // 枠の外も少し含める
   let sx = (g.left - vr.left - ox) / sc - g.width / sc * m, sy = (g.top - vr.top - oy) / sc - g.height / sc * m;
   let sw = g.width / sc * (1 + 2 * m), sh = g.height / sc * (1 + 2 * m);
@@ -209,11 +223,14 @@ async function loop() {
     if (document.hidden) { await new Promise(r => setTimeout(r, 500)); continue; }
     // カメラが止まっていたら（映像が来ない・止められた）立ち上げ直す
     const tr = stream && stream.getVideoTracks()[0], v = $('video');
-    if (!tr || tr.readyState === 'ended' || tr.muted || !v.videoWidth || v.paused) { await restartCamera(); continue; }
+    if (v.paused) v.play().catch(() => {});
+    if (v.currentTime !== lastT) { lastT = v.currentTime; lastTAt = Date.now(); }
+    if (!tr || tr.readyState === 'ended' || Date.now() - lastTAt > 4000) { await restartCamera(); lastTAt = Date.now(); continue; }
+    if (tr.muted || !v.videoWidth) { await new Promise(r => setTimeout(r, 200)); continue; }
     const c = grabGuide();
     if (c) {
       lastW = c.width;
-      try { handle(await LabelOCR.readLabel(c)); fails = 0; }
+      try { handle(await LabelOCR.readLabel(c, null, { known: knownSet() })); fails = 0; }
       catch (e) { console.error(e); if (++fails >= 5) { fails = 0; await restartCamera(); } }
     }
     await new Promise(r => setTimeout(r, 120));
@@ -226,7 +243,7 @@ async function restartCamera() {
     setHint('カメラを立ち上げ直しています…');
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
-    const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
+    const v = $('video'); v.srcObject = stream; laidOut = ''; await v.play().catch(() => {}); layoutVideo();
     setHint('ラベルを枠に合わせてください');
   } catch (e) { setHint('カメラを使えませんでした。閉じてもう一度開いてください'); await new Promise(r => setTimeout(r, 1500)); }
   finally { restarting = false; }
@@ -258,9 +275,11 @@ function lev(a, b) {
   return dp[m][n];
 }
 let KO = null, KOsrc = null;
+let KS = null, KSsrc = null;
+function knownSet() { if (KSsrc !== S.rows) { KSsrc = S.rows; KS = new Set(knownOrders()); } return KS; }
 function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))].filter(o => /^\d{6,}$/.test(o)); } return KO; }
 function handle(r) {
-  const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px）`;
+  const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px・映像 ${$('video').videoWidth}x${$('video').videoHeight}）`;
   r = resolveOrder(r);
   $('readout').textContent = raw;
   const guide = $('guide');
