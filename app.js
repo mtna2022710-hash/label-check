@@ -172,7 +172,7 @@ function beep(ok) {
 function flash(kind) { const f = $('flash'); f.className = 'flash ' + kind; setTimeout(() => f.className = 'flash', 350); }
 
 /* ---------- カメラ ---------- */
-let lastW = 0, stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
+let lastBad = null, lastW = 0, stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
 async function openScan() {
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
   $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…');
@@ -210,12 +210,13 @@ async function loop() {
 // 読んだ数字の並びに、データにある受注番号が含まれていればそれを使う（罫線が数字に読まれても大丈夫なように）
 function resolveOrder(r) {
   const K = knownOrders();
-  const exact = K.find(o => (r.orderDigits && r.orderDigits.includes(o)) || (r.shapeOrder && r.shapeOrder.includes(o)));
+  const reads = [r.shapeOrder, r.orderDigits].filter(Boolean);
+  const exact = K.find(o => reads.includes(o)) || K.find(o => reads.some(x => x.includes(o)));
   if (exact) { r.order = exact; r.orderHow = 'exact'; return r; }
   // 1〜2桁の読み違いなら、データにある受注番号のうち一番近いもの（ほかと紛れないときだけ）
   const cands = [r.shapeOrder, r.orderDigits].filter(x => x && x.length >= 7 && x.length <= 11);
   let best = null, second = 99;
-  const pool = [...new Set([...current().map(x => x.order), ...K])];
+  const pool = K;
   for (const c of cands) for (const o of pool) {
     const d = lev(c, o);
     if (!best || d < best.d) { if (best && best.o !== o) second = Math.min(second, best.d); best = { o, d }; }
@@ -232,7 +233,7 @@ function lev(a, b) {
   return dp[m][n];
 }
 let KO = null, KOsrc = null;
-function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))]; } return KO; }
+function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))].filter(o => /^\d{6,}$/.test(o)); } return KO; }
 function handle(r) {
   const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px）`;
   r = resolveOrder(r);
@@ -252,9 +253,13 @@ function handle(r) {
   partial = 0;
   if (stable < 2) { setHint(`受注番号 ${r.order}・行${r.line}・入数 ${r.qty} を確認中…`); return; }
   const j = judge(r);
-  if (j.unknown && stable < 3) return;
-  lastKey = key; guide.classList.add('hit');
-  if (j.ok) { scans().push({ order: r.order, line: r.line, qty: r.qty, t: Date.now() }); save(); }
+  if (!j.ok) {
+    // まちがいの警告は、3回続けて同じ読みのときだけ。ラベルはロックしない（正しく読めたらすぐ数える）
+    if (stable < 3 || key === lastBad) return;
+    lastBad = key; showResult(r, j); return;
+  }
+  lastKey = key; lastBad = null; guide.classList.add('hit');
+  scans().push({ order: r.order, line: r.line, qty: r.qty, t: Date.now() }); save();
   showResult(r, j); updateCount();
 }
 function showResult(r, j) {
