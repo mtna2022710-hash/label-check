@@ -172,12 +172,12 @@ function beep(ok) {
 function flash(kind) { const f = $('flash'); f.className = 'flash ' + kind; setTimeout(() => f.className = 'flash', 350); }
 
 /* ---------- カメラ ---------- */
-let stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
+let lastW = 0, stream = null, running = false, pending = null, stable = 0, lastKey = null, emptyCount = 0, partial = 0;
 async function openScan() {
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
   $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…');
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
   } catch (e) { setHint('カメラを使えませんでした。設定でカメラを許可してください'); return; }
   const v = $('video'); v.srcObject = stream; await v.play().catch(() => {});
   setHint('読み取りの準備をしています…（初回は少し時間がかかります）');
@@ -203,19 +203,40 @@ function grabGuide() {
 async function loop() {
   while (running) {
     const c = grabGuide();
-    if (c) { try { handle(await LabelOCR.readLabel(c)); } catch (e) { console.error(e); } }
+    if (c) { lastW = c.width; try { handle(await LabelOCR.readLabel(c)); } catch (e) { console.error(e); } }
     await new Promise(r => setTimeout(r, 120));
   }
 }
 // 読んだ数字の並びに、データにある受注番号が含まれていればそれを使う（罫線が数字に読まれても大丈夫なように）
 function resolveOrder(r) {
-  if (r.orderDigits) { const hit = knownOrders().find(o => r.orderDigits.includes(o)); if (hit) r.order = hit; }
+  const K = knownOrders();
+  const exact = K.find(o => (r.orderDigits && r.orderDigits.includes(o)) || (r.shapeOrder && r.shapeOrder.includes(o)));
+  if (exact) { r.order = exact; r.orderHow = 'exact'; return r; }
+  // 1〜2桁の読み違いなら、データにある受注番号のうち一番近いもの（ほかと紛れないときだけ）
+  const cands = [r.shapeOrder, r.orderDigits].filter(x => x && x.length >= 7 && x.length <= 11);
+  let best = null, second = 99;
+  const pool = [...new Set([...current().map(x => x.order), ...K])];
+  for (const c of cands) for (const o of pool) {
+    const d = lev(c, o);
+    if (!best || d < best.d) { if (best && best.o !== o) second = Math.min(second, best.d); best = { o, d }; }
+    else if (o !== best.o) second = Math.min(second, d);
+  }
+  if (best && best.d <= 2 && second >= best.d + 2) { r.order = best.o; r.orderHow = 'near'; }
+  else if (!exact) r.order = null;
   return r;
+}
+function lev(a, b) {
+  const m = a.length, n = b.length, dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
+  for (let j = 1; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) dp[i][j] = Math.min(dp[i-1][j] + 1, dp[i][j-1] + 1, dp[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return dp[m][n];
 }
 let KO = null, KOsrc = null;
 function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))]; } return KO; }
 function handle(r) {
+  const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px）`;
   r = resolveOrder(r);
+  $('readout').textContent = raw;
   const guide = $('guide');
   if (!r.order || !r.line) {
     emptyCount++; if (emptyCount >= 2) { lastKey = null; guide.classList.remove('hit'); }
@@ -278,7 +299,7 @@ async function testPhoto(file) {
   const j = r.order && r.line ? judge({ ...r, qty: r.qty ?? 0 }) : null;
   out.innerHTML = `<div><b>受注番号</b> ${esc(r.order ?? '読めず')}　<b>行</b> ${esc(r.line ?? '読めず')}　<b>入数</b> ${esc(r.qty ?? '読めず')}　（${ms}ms）</div>
     <div>${j ? (j.ok ? `照合OK：行${r.line} ${esc(j.hit.product)}（数量 ${j.hit.qty}）` : esc(j.msg)) : ''}</div>
-    <div>生の文字：${esc(dbg?.rawOrder)} / ${esc(dbg?.rawQty)}</div>`;
+    <div>生の文字：${esc(dbg?.rawOrder)}（形：${esc(dbg?.shapeOrder)}） / ${esc(dbg?.rawQty)}</div>`;
   if (dbg) { out.appendChild(dbg.top); out.appendChild(dbg.q); }
 }
 

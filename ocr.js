@@ -104,14 +104,15 @@ const LabelOCR = (() => {
 
   // 数字の形の見本（黒＝1, 20x30）
   let TPL = null;
+  // 太字と普通の2種類（黒四角・入数は太字、受注番号は普通の太さ）
   function templates() {
     if (TPL) return TPL;
-    TPL = {};
-    for (const d of '0123456789') {
+    TPL = [];
+    for (const weight of ['bold', 'normal']) for (const d of '0123456789') {
       const c = mk(160, 180), ctx = c.getContext('2d');
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 160, 180); ctx.fillStyle = '#000';
-      ctx.font = 'bold 130px Arial, Helvetica, sans-serif'; ctx.textBaseline = 'top'; ctx.fillText(d, 20, 10);
-      const bin = binarize(c); TPL[d] = normalize(bin, bboxOf(bin));
+      ctx.font = `${weight} 130px Arial, Helvetica, sans-serif`; ctx.textBaseline = 'top'; ctx.fillText(d, 20, 10);
+      const bin = binarize(c); TPL.push({ d, t: normalize(bin, bboxOf(bin)) });
     }
     return TPL;
   }
@@ -168,8 +169,10 @@ const LabelOCR = (() => {
       const cw = c.x1 - c.x0 + 1, ch = c.y1 - c.y0 + 1, sub = new Uint8Array(cw * ch);
       for (const p of c.pts) sub[((p / w | 0) - c.y0) * cw + (p % w - c.x0)] = 1;
       const n = normalize({ w: cw, h: ch, b: sub }, { x0: 0, y0: 0, x1: cw - 1, y1: ch - 1 });
-      let best = null, second = 0;
-      for (const d in T) { let m = 0; for (let k = 0; k < 600; k++) m += n[k] === T[d][k] ? 1 : 0; const sc = m / 600; if (!best || sc > best.sc) { if (best) second = Math.max(second, best.sc); best = { d, sc }; } else second = Math.max(second, sc); }
+      const per = {};
+      for (const { d, t } of T) { let m = 0; for (let k = 0; k < 600; k++) m += n[k] === t[k] ? 1 : 0; per[d] = Math.max(per[d] || 0, m / 600); }
+      const ranked = Object.entries(per).sort((x, y) => y[1] - x[1]);
+      const best = { d: ranked[0][0], sc: ranked[0][1] }, second = ranked[1][1];
       digits += best.d; minScore = Math.min(minScore, best.sc); minMargin = Math.min(minMargin, best.sc - second);
     }
     return digits ? { digits, score: minScore, margin: minMargin } : null;
@@ -190,11 +193,14 @@ const LabelOCR = (() => {
     const band = findTopBand(sb);
     const tb = sliceRows(sb, band[0], band[1]);
     const box = findBlackBox(tb);
-    let order = null, line = null, lineScore = 0, qty = null, rawOrder = '', rawQty = '';
+    let order = null, line = null, lineScore = 0, qty = null, rawOrder = '', rawQty = '', shapeOrder = '';
     if (box) {
       const x0 = firstPaperCol(tb, box[0]);
       rawOrder = await ocrDigits(binToCanvas(tb, x0, box[0]));
       const m = rawOrder.match(/\d{9}/); if (m) order = m[0];
+      // 数字の形でも読む（カメラ映像で文字読み取りが外れても拾えるように）
+      const os = readInk(sliceCols(tb, x0, box[0]), 0.3, 120);
+      if (os) shapeOrder = os.digits;
       const ld = readBoxDigits(tb, box); if (ld && ld.score > 0.7) { line = Number(ld.digits); lineScore = ld.score; }
     }
     const top = binToCanvas(tb);
@@ -209,8 +215,8 @@ const LabelOCR = (() => {
     const qs = readInk(qt, 0.12, 160);
     if (qs && ((qs.score >= 0.82 && qs.margin >= 0.03) || (mq && qs.score > 0.72 && qs.digits === mq[0]))) qty = Number(qs.digits);
     rawQty += ` / 形:${qs ? qs.digits + '(' + qs.score.toFixed(2) + ',' + qs.margin.toFixed(2) + ')' : '-'}`;
-    if (debug) debug({ label: lb, box, rawOrder, rawQty, top, q });
-    return { order, orderDigits: rawOrder.replace(/\D/g, ''), line, qty, lineScore };
+    if (debug) debug({ label: lb, box, rawOrder, shapeOrder, rawQty, top, q });
+    return { order, orderDigits: rawOrder.replace(/\D/g, ''), shapeOrder, line, qty, lineScore };
   }
   // 行ごとの黒の割合から、横の太い罫線を見つけ、いちばん上の段（罫線と罫線のあいだ）を返す
   function findTopBand(bin) {
@@ -226,6 +232,7 @@ const LabelOCR = (() => {
     // 見つからなければ、上から15％〜55％あたり
     return [Math.round(h * 0.08), Math.round(h * 0.52)];
   }
+  function sliceCols(bin, x0, x1) { const w = Math.max(1, x1 - x0), h = bin.h, b = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) b[y * w + x] = bin.b[y * bin.w + x0 + x]; return { w, h, b }; }
   function sliceRows(bin, y0, y1) { const { w } = bin, h = Math.max(1, y1 - y0); return { w, h, b: bin.b.slice(y0 * w, (y0 + h) * w) }; }
   // 左端のダンボールなど（ほぼ黒い列）を飛ばして、紙の部分が始まる列
   function firstPaperCol(bin, limit) {
