@@ -87,14 +87,15 @@ select.inp{border:1px solid var(--line);background:var(--surface);border-radius:
   <video id="video" playsinline muted autoplay></video>
   <div class="flash" id="flash"></div>
   <div class="topbar"><button id="close-scan">閉じる</button><span id="scan-count"></span><button id="undo-scan">1つ戻す</button></div>
-  <div class="guide" id="guide"><div class="tl"><span style="left:0;top:-20px">受注番号と行番号</span></div><div class="br"><span style="right:0;bottom:-20px">入数</span></div></div>
-  <div class="hint" id="hint">ラベルを枠に合わせてください</div>
+  <div class="guide" id="guide"><div class="tl"><span style="left:0;top:-20px">受注番号と行番号（添付用はバーコード）</span></div><div class="br"><span style="right:0;bottom:-20px">入数</span></div></div>
+  <div class="hint" id="hint">ラベルか、添付用のバーコードを枠に合わせてください</div>
   <div class="readout" id="readout"></div>
   <div class="result" id="result" hidden></div>
 </div>
 <div class="toast" id="toast" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script src="ocr.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<script src="ocr.js?v=6"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

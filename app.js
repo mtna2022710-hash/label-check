@@ -1,5 +1,6 @@
 /* ラベル照合（試運転版）
    荷主のCSV（指図書のデータ）を読み込み、梱包ラベルをカメラで読んで「受注番号−行番号」ごとに入数を数える。
+   加工品の束に付く「添付用」シートは、バーコードを読んでその行を「そろった」にする（1つの行に1枚）。
    データと読み取り結果は、このiPhoneの中（localStorage）だけに保存する。 */
 (() => {
 const KEY = 'lc.v1';
@@ -8,9 +9,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const DOW = ['日','月','火','水','木','金','土'];
 const fmtD = d => { const t = new Date(d.replace(/\//g,'-') + 'T00:00:00'); return isNaN(t) ? d : `${t.getMonth()+1}/${t.getDate()}(${DOW[t.getDay()]})`; };
 
-let S = { rows: [], file: '', date: '', driver: '', scans: {}, open: null };
+let S = { rows: [], file: '', date: '', driver: '', scans: {}, open: null, attStats: {} };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rows: S.rows, file: S.file, date: S.date, driver: S.driver, scans: S.scans })); } catch (e) {} };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rows: S.rows, file: S.file, date: S.date, driver: S.driver, scans: S.scans, attStats: S.attStats })); } catch (e) {} };
 const selKey = () => `${S.date}|${S.driver}`;
 const scans = () => (S.scans[selKey()] ||= []);
 
@@ -48,8 +49,10 @@ async function readCSV(file) {
 
 /* ---------- 集計 ---------- */
 const current = () => S.rows.filter(r => r.date === S.date && (!S.driver || r.driver === S.driver));
-function tally() { const t = {}; for (const s of scans()) { const k = `${s.order}-${s.line}`; t[k] = (t[k] || 0) + s.qty; } return t; }
-function stateOf(r, t) { const got = t[`${r.order}-${r.line}`] || 0; return got === 0 ? 'none' : got === r.qty ? 'done' : got > r.qty ? 'over' : 'part'; }
+// 添付用シートを読んだ行は「att:」付きで覚える（入数は足さない）
+function tally() { const t = {}; for (const s of scans()) { const k = `${s.order}-${s.line}`; if (s.att) t['att:' + k] = 1; else t[k] = (t[k] || 0) + s.qty; } return t; }
+const isAtt = (r, t) => !!t[`att:${r.order}-${r.line}`];
+function stateOf(r, t) { if (isAtt(r, t)) return 'done'; const got = t[`${r.order}-${r.line}`] || 0; return got === 0 ? 'none' : got === r.qty ? 'done' : got > r.qty ? 'over' : 'part'; }
 
 /* ---------- 画面 ---------- */
 function render() {
@@ -69,7 +72,7 @@ function render() {
   const drivers = [...new Set(S.rows.filter(r => r.date === S.date).map(r => r.driver).filter(Boolean))];
   const list = current(), t = tally();
   const orders = [...new Set(list.map(r => r.order))];
-  const nDone = list.filter(r => stateOf(r, t) === 'done').length, nOver = list.filter(r => stateOf(r, t) === 'over').length;
+  const nDone = list.filter(r => stateOf(r, t) === 'done').length, nOver = list.filter(r => stateOf(r, t) === 'over').length, nAtt = scans().filter(s => s.att).length;
   app.innerHTML = `
     <div class="row between"><h1>ラベル照合</h1><label class="btn small">CSVを入れ替え<input id="csv" type="file" accept=".csv,text/csv,text/plain" hidden></label></div>
     <div class="card" style="display:flex;flex-direction:column;gap:10px">
@@ -79,7 +82,7 @@ function render() {
       </div>
       <div class="row between" style="align-items:flex-end">
         <div><div class="k">照合できた行</div><div class="big">${nDone}<span style="font-size:16px;color:var(--muted)"> / ${list.length}行</span></div></div>
-        <div style="text-align:right"><div class="k">読み取ったラベル</div><div style="font-size:22px;font-weight:700">${scans().length}<small style="font-size:13px;color:var(--muted)"> 枚</small></div></div>
+        <div style="text-align:right"><div class="k">読み取ったラベル${nAtt ? '・添付用' : ''}</div><div style="font-size:22px;font-weight:700">${scans().length - nAtt}<small style="font-size:13px;color:var(--muted)"> 枚</small>${nAtt ? `<span style="font-size:15px;color:var(--muted)">・</span>${nAtt}<small style="font-size:13px;color:var(--muted)"> 枚</small>` : ''}</div></div>
       </div>
       <div class="bar"><i style="width:${list.length ? nDone / list.length * 100 : 0}%"></i></div>
       ${nOver ? `<span class="pill p-bad" style="align-self:flex-start">数が多い行 ${nOver}件</span>` : ''}
@@ -94,7 +97,7 @@ function render() {
           <div class="ln ${st}" data-open="${esc(r.order)}-${r.line}">
             <span class="no">${r.line}</span>
             <span><span class="pn">${esc(r.product)}</span>${r.len && r.len !== '0' ? `<span class="k" style="display:block">長さ ${esc(r.len)}</span>` : ''}</span>
-            <span class="q">${got} / ${r.qty}<small>${st==='done'?'そろった':st==='over'?'多い':st==='part'?`あと ${r.qty-got}`:'まだ'}</small></span>
+            ${isAtt(r, t) ? `<span class="q">添付用<small>そろった（数量 ${r.qty}）</small></span>` : `<span class="q">${got} / ${r.qty}<small>${st==='done'?'そろった':st==='over'?'多い':st==='part'?`あと ${r.qty-got}`:'まだ'}</small></span>`}
           </div>
           ${open ? `<div class="manual ${st}"><span class="k">手で</span><input id="man-q" type="number" inputmode="numeric" min="1" value="${Math.max(1, r.qty - got)}"><button class="btn small" data-man-add="${esc(r.order)}-${r.line}">追加</button><button class="btn small" data-man-undo="${esc(r.order)}-${r.line}">1つ取消</button></div>` : ''}`; }).join('')}
       </div>`; }).join('') || '<div class="card k">この納期・ドライバーの行はありません</div>'}
@@ -106,8 +109,15 @@ function render() {
 function debugCard() {
   return `<details class="card"><summary class="k">写真から読み取りを試す（確認用）</summary>
     <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
-      <label class="btn small">ラベルの写真を選ぶ<input id="photo" type="file" accept="image/*" hidden></label>
-      <div id="dbg" class="dbg"></div></div></details>`;
+      <label class="btn small">ラベル・添付用の写真を選ぶ<input id="photo" type="file" accept="image/*" hidden></label>
+      <div id="dbg" class="dbg"></div>
+      ${attStatsHtml()}</div></details>`;
+}
+// バーコード末尾2桁と行番号の関係（印字の行番号が読めたときに数える。運用で意味を確かめるため）
+function attStatsHtml() {
+  const a = S.attStats || {}, n = (a.same || 0) + (a.plus1 || 0) + (a.other || 0);
+  const log = (a.log || []).slice(-5).reverse().map(x => `${esc(x.code)} → 行${x.line}`).join('<br>');
+  return n || log ? `<div class="dbg">添付用バーコードの末尾2桁：行番号と同じ ${a.same || 0}回・行番号−1 ${a.plus1 || 0}回・ほか ${a.other || 0}回${log ? `<br>最近：<br>${log}` : ''}</div>` : '';
 }
 
 let toastT;
@@ -184,7 +194,7 @@ async function openScan() {
   await v.play().catch(() => {}); layoutVideo(); lastTAt = Date.now();
   setHint('読み取りの準備をしています…（初回は少し時間がかかります）');
   await LabelOCR.init();
-  setHint('ラベルを枠に合わせてください'); updateCount();
+  setHint('ラベルか、添付用のバーコードを枠に合わせてください'); updateCount();
   running = true; pending = null; stable = 0; lastKey = null; emptyCount = 0; loop();
 }
 function closeScan() { running = false; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; $('scan').hidden = true; render(); }
@@ -230,7 +240,11 @@ async function loop() {
     const c = grabGuide();
     if (c) {
       lastW = c.width;
-      try { handle(await LabelOCR.readLabel(c, null, { known: knownSet() })); fails = 0; }
+      try {
+        const sh = await LabelOCR.readSheet(c);
+        if (sh) handleSheet(sh); else handle(await LabelOCR.readLabel(c, null, { known: knownSet() }));
+        fails = 0;
+      }
       catch (e) { console.error(e); if (++fails >= 5) { fails = 0; await restartCamera(); } }
     }
     await new Promise(r => setTimeout(r, 120));
@@ -244,7 +258,7 @@ async function restartCamera() {
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
     const v = $('video'); v.srcObject = stream; laidOut = ''; await v.play().catch(() => {}); layoutVideo();
-    setHint('ラベルを枠に合わせてください');
+    setHint('ラベルか、添付用のバーコードを枠に合わせてください');
   } catch (e) { setHint('カメラを使えませんでした。閉じてもう一度開いてください'); await new Promise(r => setTimeout(r, 1500)); }
   finally { restarting = false; }
 }
@@ -286,7 +300,7 @@ function handle(r) {
   if (!r.order || !r.line) {
     emptyCount++; if (emptyCount >= 2) { lastKey = null; guide.classList.remove('hit'); }
     pending = null; stable = 0;
-    if (!$('result').dataset.sticky) setHint(r.order ? `受注番号 ${r.order} … 行番号を読んでいます` : 'ラベルを枠に合わせてください');
+    if (!$('result').dataset.sticky) setHint(r.order ? `受注番号 ${r.order} … 行番号を読んでいます` : 'ラベルか、添付用のバーコードを枠に合わせてください');
     return;
   }
   emptyCount = 0;
@@ -333,8 +347,91 @@ function askQty(r) {
 }
 function judgeAfter(r, q) { const hit = current().find(x => x.order === r.order && x.line === r.line); const got = tally()[`${r.order}-${r.line}`] || 0; return { ok: true, hit, got, over: got > hit.qty }; }
 
+/* ---------- 添付用シート ---------- */
+// バーコード末尾2桁の意味（行番号そのまま／行番号−1）。印字の行番号で3回以上そろって確かめられたら、それを使う
+function learnedOffset() {
+  const a = S.attStats || {};
+  if ((a.same || 0) >= 3 && !a.plus1 && !a.other) return 0;
+  if ((a.plus1 || 0) >= 3 && !a.same && !a.other) return 1;
+  return null;
+}
+function learn(r, line) {
+  const a = S.attStats ||= {}, d = line - r.suffix;
+  if ((a.log || []).some(x => x.code === r.code)) return;  // 同じシートは1回だけ数える
+  if (d === 0) a.same = (a.same || 0) + 1; else if (d === 1) a.plus1 = (a.plus1 || 0) + 1; else a.other = (a.other || 0) + 1;
+  (a.log ||= []).push({ code: r.code, line }); if (a.log.length > 20) a.log.shift();
+}
+// どの行のシートか決める：①印字の行番号 ②確かめ済みの末尾2桁の意味 ③末尾2桁「そのまま」「+1」のうちデータにある行
+function resolveSheet(r) {
+  const rowsOf = S.rows.filter(x => x.order === r.order);
+  if (!rowsOf.length) return { msg: `データにない受注番号です（${r.order}）` };
+  const has = l => rowsOf.some(x => x.line === l);
+  if (r.printedLine && has(r.printedLine)) return { line: r.printedLine, how: 'printed' };
+  const off = learnedOffset();
+  if (off != null && has(r.suffix + off)) return { line: r.suffix + off, how: 'learned' };
+  const c = [...new Set([r.suffix, r.suffix + 1])].filter(l => l > 0 && has(l));
+  if (c.length === 1) return { line: c[0], how: 'guess' };
+  if (c.length > 1) return { choices: c };
+  return { msg: `この受注番号の、どの行か分かりません（バーコード ${r.code}）` };
+}
+let sheetPend = null;
+function handleSheet(r) {
+  $('readout').textContent = `読み：添付用 バーコード ${r.code}・印字 ${r.printed || '―'}（行 ${r.printedLine ?? '―'}）（${lastW}px・映像 ${$('video').videoWidth}x${$('video').videoHeight}）`;
+  emptyCount = 0; pending = null; stable = 0; partial = 0;
+  const key = 'att-' + r.code;
+  if (lastKey === key) { if (!$('result').dataset.sticky) setHint('添付用は読み取り済み。次へ'); return; }
+  if (!r.order) {
+    if (lastBad !== key) { lastBad = key; showSheetBad(r, `このバーコードは添付用の形ではありません（${r.code}）`); }
+    return;
+  }
+  // 印字の行番号が読めるまで少し待つ（3回まで）
+  if (!sheetPend || sheetPend.code !== r.code) sheetPend = { code: r.code, n: 0, last: null };
+  sheetPend.n++;
+  // 末尾2桁と合わない行番号は、2回続けて同じに読めたときだけ信じる
+  if (r.printedLine && r.printedLine !== r.suffix && r.printedLine !== r.suffix + 1 && sheetPend.last !== r.printedLine) { sheetPend.last = r.printedLine; r.printedLine = null; }
+  else if (r.printedLine) sheetPend.last = r.printedLine;
+  if (!r.printedLine && sheetPend.n < 3) { setHint(`添付用 ${r.order} … 行番号を読んでいます`); return; }
+  const v = resolveSheet(r);
+  if (v.choices) { lastKey = key; askLine(r, v.choices); return; }
+  if (v.msg) { if (lastBad !== key) { lastBad = key; showSheetBad(r, v.msg); } return; }
+  commitSheet(r, v.line, v.how);
+}
+function commitSheet(r, line, how) {
+  lastKey = 'att-' + r.code; lastBad = null; sheetPend = null;
+  const j = judge({ order: r.order, line, qty: 0 });
+  if (!j.ok) { showSheetBad(r, j.msg, line); return; }
+  const already = isAtt(j.hit, tally());
+  if (!already) {
+    scans().push({ order: r.order, line, qty: 0, att: true, code: r.code, how, t: Date.now() });
+    if (how === 'printed' || how === 'chosen') learn(r, line);
+    save();
+  }
+  $('guide').classList.add('hit');
+  const el = $('result'); delete el.dataset.sticky; el.className = 'result ok';
+  el.innerHTML = `<div class="row between"><span class="pill p-ok">${already ? '読み取り済み' : 'そろった'}</span><span class="k">添付用・${esc(r.order)}</span></div>
+    <div class="t">行${line}　${esc(j.hit.product)}</div>
+    <div>数量 <b style="font-size:20px">${j.hit.qty}</b> <span class="k">← シートの受注数量と同じか見てください</span></div>
+    <div class="k">バーコード ${esc(r.code)}${how === 'guess' ? '・行番号はバーコードからの推定です' : ''}</div>`;
+  el.hidden = false; beep(true); flash('ok'); updateCount();
+}
+function showSheetBad(r, msg, line) {
+  const el = $('result'); delete el.dataset.sticky; el.className = 'result bad';
+  el.innerHTML = `<div class="t">${esc(msg)}</div><div class="k">添付用：${esc(r.order || '')}${line ? ` − 行${line}` : ''}（バーコード ${esc(r.code)}）</div>`;
+  el.hidden = false; beep(false); flash('bad');
+}
+// 行番号が決められないとき：シートを見て選んでもらう
+function askLine(r, lines) {
+  const el = $('result'); el.className = 'result warn'; el.dataset.sticky = '1';
+  el.innerHTML = `<div class="t">添付用 ${esc(r.order)}</div><div class="k">行番号が読めません。シートの「部番」を見て選んでください</div>
+    ${lines.map(l => { const x = S.rows.find(y => y.order === r.order && y.line === l); return `<button class="btn" data-pick="${l}" style="justify-content:flex-start;text-align:left">行${l}　${esc(x ? x.product : '')}　数量 ${x ? x.qty : '?'}</button>`; }).join('')}
+    <button class="btn" id="pick-skip">やめる</button>`;
+  el.hidden = false; beep(false);
+  el.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => commitSheet(r, Number(b.dataset.pick), 'chosen'));
+  $('pick-skip').onclick = () => { delete el.dataset.sticky; el.hidden = true; lastKey = null; sheetPend = null; };
+}
+
 $('close-scan').onclick = closeScan;
-$('undo-scan').onclick = () => { const s = scans().pop(); save(); updateCount(); lastKey = null; if (s) { const el = $('result'); el.className = 'result warn'; el.innerHTML = `<div class="t">1つ戻しました</div><div class="k">${esc(s.order)} − 行${s.line}・入数 ${s.qty}</div>`; el.hidden = false; } };
+$('undo-scan').onclick = () => { const s = scans().pop(); save(); updateCount(); lastKey = null; if (s) { const el = $('result'); el.className = 'result warn'; el.innerHTML = `<div class="t">1つ戻しました</div><div class="k">${esc(s.order)} − 行${s.line}・${s.att ? '添付用' : `入数 ${s.qty}`}</div>`; el.hidden = false; } };
 
 /* ---------- 写真で試す ---------- */
 async function testPhoto(file) {
@@ -343,6 +440,15 @@ async function testPhoto(file) {
   const bmp = await createImageBitmap(file);
   const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; c.getContext('2d').drawImage(bmp, 0, 0);
   let dbg = null; const t0 = performance.now();
+  const sh = await LabelOCR.readSheet(c, d => dbg = d);
+  if (sh) {
+    const v = sh.order ? resolveSheet(sh) : { msg: '添付用の形ではないバーコードです' }, ms = Math.round(performance.now() - t0);
+    const hit = v.line ? S.rows.find(x => x.order === sh.order && x.line === v.line) : null;
+    out.innerHTML = `<div><b>添付用</b>　バーコード ${esc(sh.code)}　印字 ${esc(sh.printed || '読めず')}（行 ${esc(sh.printedLine ?? '読めず')}）　（${ms}ms）</div>
+      <div>${v.line ? `照合OK：行${v.line} ${esc(hit.product)}（数量 ${hit.qty}・${{ printed: '印字の行番号', learned: '末尾2桁', guess: '末尾2桁からの推定' }[v.how]}）` : v.choices ? `行${v.choices.join('か行')}のどちらか（シートの部番で選ぶ）` : esc(v.msg)}</div>`;
+    if (dbg) out.appendChild(dbg.top);
+    c.width = c.height = 0; return;
+  }
   const r = resolveOrder(await LabelOCR.readLabel(c, d => dbg = d));
   const ms = Math.round(performance.now() - t0);
   const j = r.order && r.line ? judge({ ...r, qty: r.qty ?? 0 }) : null;
