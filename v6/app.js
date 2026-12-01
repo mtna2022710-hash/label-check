@@ -92,7 +92,7 @@ function render() {
       const done = ls.filter(r => stateOf(r, t) === 'done').length;
       return `<div class="card order">
         <div class="oh"><div class="row between"><b>${esc(o)}</b>${done === ls.length ? '<span class="pill p-ok">全部そろった</span>' : `<span class="pill p-muted">${done} / ${ls.length}行</span>`}</div>
-          <div class="k">${esc(f.dest)}${f.site ? `・${esc(f.site)}` : ''}${!S.driver && f.driver ? `・${esc(f.driver)}` : ''}</div></div>
+          <div class="dest">${esc(f.dest)}${f.site ? `・${esc(f.site)}` : ''}${!S.driver && f.driver ? `・${esc(f.driver)}` : ''}</div></div>
         ${ls.map(r => { const st = stateOf(r, t), got = t[`${r.order}-${r.line}`] || 0, open = S.open === `${r.order}-${r.line}`; return `
           <div class="ln ${st}" data-open="${esc(r.order)}-${r.line}">
             <span class="no">${r.line}</span>
@@ -186,7 +186,7 @@ let lastT = -1, lastTAt = Date.now(), lastBad = null, lastW = 0, stream = null, 
 async function openScan() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
-  $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…');
+  $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…'); restarts = 0; relaid = 0;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
   } catch (e) { setHint('カメラを使えませんでした。設定でカメラを許可してください'); return; }
@@ -203,11 +203,14 @@ function updateCount() { const t = tally(), list = current(); $('scan-count').te
 
 // 映像の大きさを自分で計算して、画面いっぱい（はみ出す分は切る）に置く。
 // Safariが「画面いっぱいに広げる」指定を無視して左右に黒い帯が出ることがあるため。
-let laidOut = '';
+let laidOut = '', relaid = 0, restarts = 0;
+const vidInfo = () => { const v = $('video'), r = v.getBoundingClientRect(); return `映像 ${v.videoWidth}x${v.videoHeight}・表示 ${Math.round(r.width)}x${Math.round(r.height)}・再起動${restarts}・置直し${relaid}`; };
 function layoutVideo() {
   const v = $('video'), vw = v.videoWidth, vh = v.videoHeight; if (!vw) return;
   const sc0 = $('scan'), W = sc0.clientWidth || window.innerWidth, H = sc0.clientHeight || window.innerHeight, key = `${vw}x${vh}@${W}x${H}`;
-  if (key === laidOut) return; laidOut = key;
+  // 同じ大きさでも、映像が画面を覆っていなければ置き直す（Safariが大きさを勝手に戻すことがあるため）
+  if (key === laidOut) { const r = v.getBoundingClientRect(); if (r.width + 2 >= W && r.height + 2 >= H) return; relaid++; }
+  laidOut = key;
   const sc = Math.max(W / vw, H / vh), w = vw * sc, h = vh * sc;
   Object.assign(v.style, { width: `${w}px`, height: `${h}px`, left: `${(W - w) / 2}px`, top: `${(H - h) / 2}px` });
 }
@@ -257,7 +260,12 @@ async function restartCamera() {
     setHint('カメラを立ち上げ直しています…');
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
-    const v = $('video'); v.srcObject = stream; laidOut = ''; await v.play().catch(() => {}); layoutVideo();
+    // 古い映像の表示をそのまま使うと、縦横の比率がずれて黒い帯や歪みが出ることがあるので、映像の部品ごと作り直す
+    restarts++;
+    const old = $('video'); old.srcObject = null;
+    const v = old.cloneNode(false); v.removeAttribute('style'); v.muted = true; v.playsInline = true; old.replaceWith(v);
+    v.onloadedmetadata = v.onresize = () => { laidOut = ''; layoutVideo(); };
+    v.srcObject = stream; laidOut = ''; lastT = -1; await v.play().catch(() => {}); layoutVideo();
     setHint('ラベルか、添付用のバーコードを枠に合わせてください');
   } catch (e) { setHint('カメラを使えませんでした。閉じてもう一度開いてください'); await new Promise(r => setTimeout(r, 1500)); }
   finally { restarting = false; }
@@ -293,7 +301,7 @@ let KS = null, KSsrc = null;
 function knownSet() { if (KSsrc !== S.rows) { KSsrc = S.rows; KS = new Set(knownOrders()); } return KS; }
 function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))].filter(o => /^\d{6,}$/.test(o)); } return KO; }
 function handle(r) {
-  const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px・映像 ${$('video').videoWidth}x${$('video').videoHeight}）`;
+  const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px・${vidInfo()}）`;
   r = resolveOrder(r);
   $('readout').textContent = raw;
   const guide = $('guide');
@@ -376,7 +384,7 @@ function resolveSheet(r) {
 }
 let sheetPend = null;
 function handleSheet(r) {
-  $('readout').textContent = `読み：添付用 バーコード ${r.code}・印字 ${r.printed || '―'}（行 ${r.printedLine ?? '―'}）（${lastW}px・映像 ${$('video').videoWidth}x${$('video').videoHeight}）`;
+  $('readout').textContent = `読み：添付用 バーコード ${r.code}・印字 ${r.printed || '―'}（行 ${r.printedLine ?? '―'}）（${lastW}px・${vidInfo()}）`;
   emptyCount = 0; pending = null; stable = 0; partial = 0;
   const key = 'att-' + r.code;
   if (lastKey === key) { if (!$('result').dataset.sticky) setHint('添付用は読み取り済み。次へ'); return; }
