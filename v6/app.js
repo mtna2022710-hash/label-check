@@ -186,12 +186,12 @@ let lastT = -1, lastTAt = Date.now(), lastBad = null, lastW = 0, stream = null, 
 async function openScan() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
   try { AC ||= new (window.AudioContext || window.webkitAudioContext)(); AC.resume(); } catch (e) {}
-  $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…'); restarts = 0; relaid = 0;
+  $('scan').hidden = false; $('result').hidden = true; setHint('カメラを起動しています…'); restarts = 0;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } }, audio: false });
   } catch (e) { setHint('カメラを使えませんでした。設定でカメラを許可してください'); return; }
-  const v = $('video'); v.srcObject = stream; laidOut = ''; v.onloadedmetadata = v.onresize = () => { laidOut = ''; layoutVideo(); };
-  await v.play().catch(() => {}); layoutVideo(); lastTAt = Date.now();
+  const v = $('video'); v.srcObject = stream;
+  await v.play().catch(() => {}); startDraw(); lastTAt = Date.now();
   setHint('読み取りの準備をしています…（初回は少し時間がかかります）');
   await LabelOCR.init();
   setHint('ラベルか、添付用のバーコードを枠に合わせてください'); updateCount();
@@ -201,33 +201,48 @@ function closeScan() { running = false; if (stream) stream.getTracks().forEach(t
 function setHint(t) { $('hint').textContent = t; }
 function updateCount() { const t = tally(), list = current(); $('scan-count').textContent = `${list.filter(r => stateOf(r, t) === 'done').length} / ${list.length}行`; }
 
-// 映像の大きさを自分で計算して、画面いっぱい（はみ出す分は切る）に置く。
-// Safariが「画面いっぱいに広げる」指定を無視して左右に黒い帯が出ることがあるため。
-let laidOut = '', relaid = 0, restarts = 0;
-const vidInfo = () => { const v = $('video'), r = v.getBoundingClientRect(); return `映像 ${v.videoWidth}x${v.videoHeight}・表示 ${Math.round(r.width)}x${Math.round(r.height)}・再起動${restarts}・置直し${relaid}`; };
-function layoutVideo() {
-  const v = $('video'), vw = v.videoWidth, vh = v.videoHeight; if (!vw) return;
-  const sc0 = $('scan'), W = sc0.clientWidth || window.innerWidth, H = sc0.clientHeight || window.innerHeight, key = `${vw}x${vh}@${W}x${H}`;
-  // 同じ大きさでも、映像が画面を覆っていなければ置き直す（Safariが大きさを勝手に戻すことがあるため）
-  if (key === laidOut) { const r = v.getBoundingClientRect(); if (r.width + 2 >= W && r.height + 2 >= H) return; relaid++; }
-  laidOut = key;
-  const sc = Math.max(W / vw, H / vh), w = vw * sc, h = vh * sc;
-  Object.assign(v.style, { width: `${w}px`, height: `${h}px`, left: `${(W - w) / 2}px`, top: `${(H - h) / 2}px` });
+// 映像はSafariに映させず、アプリが1コマずつ画面の板（canvas）に描く。
+// iPhoneのSafariは、たまに映像を枠の中で小さく描いて、黒い帯や歪みが出るため。
+// 読み取る場所も同じ計算で決めるので、見えている枠＝読む場所になる。
+let restarts = 0, drawing = false, vctx = null, fps = 0, fpsN = 0, fpsAt = 0, lastDrawT = -1, lastDrawAt = 0;
+const vidInfo = () => { const v = $('video'); return `映像 ${v.videoWidth}x${v.videoHeight}・描画 ${fps}コマ/秒・再起動${restarts}`; };
+// 映像を画面いっぱい（はみ出す分は切る）に置いたときの、大きさとずれ
+function coverMap() {
+  const v = $('video'), vw = v.videoWidth, vh = v.videoHeight, sc = $('scan');
+  const W = sc.clientWidth || window.innerWidth, H = sc.clientHeight || window.innerHeight;
+  if (!vw || !vh || !W || !H) return null;
+  const s = Math.max(W / vw, H / vh);
+  return { v, vw, vh, W, H, s, ox: (W - vw * s) / 2, oy: (H - vh * s) / 2 };
 }
-window.addEventListener('resize', () => { laidOut = ''; layoutVideo(); });
+function drawFrame(now) {
+  if ($('scan').hidden) { drawing = false; return; }
+  requestAnimationFrame(drawFrame);
+  const m = coverMap(), v = $('video');
+  if (!m || v.readyState < 2) return;
+  /* 多くても1秒に約30回。新しいコマが来ていなければ0.2秒に1回だけ描く */
+  if (now - lastDrawAt < 30) return;
+  if (v.currentTime === lastDrawT && now - lastDrawAt < 200) return;
+  lastDrawT = v.currentTime; lastDrawAt = now;
+  const c = $('view'), dpr = Math.min(2, window.devicePixelRatio || 1), cw = Math.round(m.W * dpr), ch = Math.round(m.H * dpr);
+  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+  vctx ||= c.getContext('2d', { alpha: false });
+  /* 画面に入る部分だけを映像から切り出して、板いっぱいに描く */
+  const sw = m.W / m.s, sh = m.H / m.s;
+  try { vctx.drawImage(v, (m.vw - sw) / 2, (m.vh - sh) / 2, sw, sh, 0, 0, cw, ch); } catch (e) { return; }
+  fpsN++; if (now - fpsAt >= 1000) { fps = fpsN; fpsN = 0; fpsAt = now; }
+}
+function startDraw() { if (!drawing) { drawing = true; requestAnimationFrame(drawFrame); } }
 function grabGuide() {
-  const v = $('video'); layoutVideo();
-  const g = $('guide').getBoundingClientRect(), vr = v.getBoundingClientRect();
-  const vw = v.videoWidth, vh = v.videoHeight; if (!vw || !vr.width) return null;
-  const sc = vr.width / vw, ox = 0, oy = 0;
-  const m = 0.06; // 枠の外も少し含める
-  let sx = (g.left - vr.left - ox) / sc - g.width / sc * m, sy = (g.top - vr.top - oy) / sc - g.height / sc * m;
-  let sw = g.width / sc * (1 + 2 * m), sh = g.height / sc * (1 + 2 * m);
-  sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
+  const m = coverMap(); if (!m) return null;
+  const sr = $('scan').getBoundingClientRect(), g = $('guide').getBoundingClientRect();
+  const mg = 0.06; // 枠の外も少し含める
+  let sx = (g.left - sr.left - m.ox) / m.s - g.width / m.s * mg, sy = (g.top - sr.top - m.oy) / m.s - g.height / m.s * mg;
+  let sw = g.width / m.s * (1 + 2 * mg), sh = g.height / m.s * (1 + 2 * mg);
+  sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(m.vw - sx, sw); sh = Math.min(m.vh - sy, sh);
   // 同じ1枚の作業用画像を使い回し、幅は最大1400pxに縮める（メモリを食わないように）
   const k = Math.min(1, 1400 / sw), c = grabCanvas;
   c.width = Math.round(sw * k); c.height = Math.round(sh * k);
-  c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height); return c;
+  c.getContext('2d').drawImage(m.v, sx, sy, sw, sh, 0, 0, c.width, c.height); return c;
 }
 const grabCanvas = document.createElement('canvas');
 async function loop() {
@@ -264,8 +279,7 @@ async function restartCamera() {
     restarts++;
     const old = $('video'); old.srcObject = null;
     const v = old.cloneNode(false); v.removeAttribute('style'); v.muted = true; v.playsInline = true; old.replaceWith(v);
-    v.onloadedmetadata = v.onresize = () => { laidOut = ''; layoutVideo(); };
-    v.srcObject = stream; laidOut = ''; lastT = -1; await v.play().catch(() => {}); layoutVideo();
+    v.srcObject = stream; lastT = -1; lastDrawT = -1; await v.play().catch(() => {}); startDraw();
     setHint('ラベルか、添付用のバーコードを枠に合わせてください');
   } catch (e) { setHint('カメラを使えませんでした。閉じてもう一度開いてください'); await new Promise(r => setTimeout(r, 1500)); }
   finally { restarting = false; }
