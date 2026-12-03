@@ -88,7 +88,6 @@ function render() {
   const nDone = list.filter(r => stateOf(r, t) === 'done').length, nOver = list.filter(r => stateOf(r, t) === 'over').length, nAtt = scans().filter(s => s.att).length;
   app.innerHTML = `
     <div class="row between"><h1>ラベル照合 <span class="pill p-warn">試験版v6</span></h1><label class="btn small">CSVを入れ替え<input id="csv" type="file" accept=".csv,text/csv,text/plain" hidden></label></div>
-    <div class="tabs" role="group" aria-label="納品と宵積みの切替">${['nohin', 'yoi'].map(k => `<button class="tab" data-tab="${k}" aria-pressed="${S.tab === k}">${TABNAME[k]}<small>${tabN(k)}行</small></button>`).join('')}</div>
     <div class="card" style="display:flex;flex-direction:column;gap:10px">
       <div class="row" style="gap:8px">
         <label style="flex:1"><span class="k">納期</span><select class="inp" id="sel-date">${dates.map(d => `<option value="${esc(d)}" ${d===S.date?'selected':''}>${esc(fmtD(d))}</option>`).join('')}</select></label>
@@ -101,6 +100,7 @@ function render() {
       <div class="bar"><i style="width:${list.length ? nDone / list.length * 100 : 0}%"></i></div>
       ${nOver ? `<span class="pill p-bad" style="align-self:flex-start">数が多い行 ${nOver}件</span>` : ''}
     </div>
+    <div class="tabs" role="group" aria-label="納品と宵積みの切替">${['nohin', 'yoi'].map(k => `<button class="tab" data-tab="${k}" aria-pressed="${S.tab === k}">${TABNAME[k]}<small>${tabN(k)}行</small></button>`).join('')}</div>
     ${orders.map(o => {
       const ls = list.filter(r => r.order === o).sort((a,b) => a.line - b.line), f = ls[0];
       const done = ls.filter(r => stateOf(r, t) === 'done').length;
