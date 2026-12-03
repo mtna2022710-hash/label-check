@@ -9,10 +9,22 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const DOW = ['日','月','火','水','木','金','土'];
 const fmtD = d => { const t = new Date(d.replace(/\//g,'-') + 'T00:00:00'); return isNaN(t) ? d : `${t.getMonth()+1}/${t.getDate()}(${DOW[t.getDay()]})`; };
 
-let S = { rows: [], file: '', date: '', driver: '', scans: {}, open: null, attStats: {} };
+let S = { rows: [], file: '', date: '', driver: '', tab: 'nohin', scans: {}, open: null, attStats: {} };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rows: S.rows, file: S.file, date: S.date, driver: S.driver, scans: S.scans, attStats: S.attStats })); } catch (e) {} };
-const selKey = () => `${S.date}|${S.driver}`;
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ rows: S.rows, file: S.file, date: S.date, driver: S.driver, tab: S.tab, scans: S.scans, attStats: S.attStats })); } catch (e) {} };
+// 納品タブは今までと同じ保存場所、宵積みタブは別に分けて数える
+const selKey = () => S.tab === 'yoi' ? `${S.date}|${S.driver}|宵積` : `${S.date}|${S.driver}`;
+// 送り区分が「宵積」の行は宵積みタブ、それ以外（納品・納品直送など）は納品タブ
+const isYoi = r => /宵積/.test(r.kind || '');
+const inTab = (r, tab = S.tab) => (tab === 'yoi') === isYoi(r);
+const TABNAME = { nohin: '納品', yoi: '宵積み' };
+const todayStr = () => { const n = new Date(); return `${n.getFullYear()}/${String(n.getMonth()+1).padStart(2,'0')}/${String(n.getDate()).padStart(2,'0')}`; };
+// タブを切り替えたときの納期：納品は今日、宵積みは今夜積む分＝明日以降でいちばん近い納期（ない日はそのまま）
+function dateForTab(tab) {
+  const ds = [...new Set(S.rows.filter(r => inTab(r, tab)).map(r => r.date))].sort(), td = todayStr();
+  if (tab === 'yoi') return ds.find(d => d > td) || (ds.includes(S.date) ? S.date : ds[ds.length - 1] || S.date);
+  return ds.includes(td) ? td : (ds.includes(S.date) ? S.date : ds[ds.length - 1] || S.date);
+}
 const scans = () => (S.scans[selKey()] ||= []);
 
 /* ---------- CSV ---------- */
@@ -48,7 +60,7 @@ async function readCSV(file) {
 }
 
 /* ---------- 集計 ---------- */
-const current = () => S.rows.filter(r => r.date === S.date && (!S.driver || r.driver === S.driver));
+const current = () => S.rows.filter(r => r.date === S.date && inTab(r) && (!S.driver || r.driver === S.driver));
 // 添付用シートを読んだ行は「att:」付きで覚える（入数は足さない）
 function tally() { const t = {}; for (const s of scans()) { const k = `${s.order}-${s.line}`; if (s.att) t['att:' + k] = 1; else t[k] = (t[k] || 0) + s.qty; } return t; }
 const isAtt = (r, t) => !!t[`att:${r.order}-${r.line}`];
@@ -68,13 +80,15 @@ function render() {
       ${debugCard()}`;
     bind(); return;
   }
-  const dates = [...new Set(S.rows.map(r => r.date))].sort();
-  const drivers = [...new Set(S.rows.filter(r => r.date === S.date).map(r => r.driver).filter(Boolean))];
+  const dates = [...new Set([S.date, ...S.rows.filter(r => inTab(r)).map(r => r.date)])].filter(Boolean).sort();
+  const drivers = [...new Set(S.rows.filter(r => r.date === S.date && inTab(r)).map(r => r.driver).filter(Boolean))];
+  const tabN = tab => S.rows.filter(r => r.date === dateForTab(tab) && inTab(r, tab) && (!S.driver || r.driver === S.driver)).length;
   const list = current(), t = tally();
   const orders = [...new Set(list.map(r => r.order))];
   const nDone = list.filter(r => stateOf(r, t) === 'done').length, nOver = list.filter(r => stateOf(r, t) === 'over').length, nAtt = scans().filter(s => s.att).length;
   app.innerHTML = `
     <div class="row between"><h1>ラベル照合 <span class="pill p-warn">試験版v6</span></h1><label class="btn small">CSVを入れ替え<input id="csv" type="file" accept=".csv,text/csv,text/plain" hidden></label></div>
+    <div class="tabs" role="group" aria-label="納品と宵積みの切替">${['nohin', 'yoi'].map(k => `<button class="tab" data-tab="${k}" aria-pressed="${S.tab === k}">${TABNAME[k]}<small>${tabN(k)}行</small></button>`).join('')}</div>
     <div class="card" style="display:flex;flex-direction:column;gap:10px">
       <div class="row" style="gap:8px">
         <label style="flex:1"><span class="k">納期</span><select class="inp" id="sel-date">${dates.map(d => `<option value="${esc(d)}" ${d===S.date?'selected':''}>${esc(fmtD(d))}</option>`).join('')}</select></label>
@@ -100,8 +114,8 @@ function render() {
             ${isAtt(r, t) ? `<span class="q">添付用<small>そろった（数量 ${r.qty}）</small></span>` : `<span class="q">${got} / ${r.qty}<small>${st==='done'?'そろった':st==='over'?'多い':st==='part'?`あと ${r.qty-got}`:'まだ'}</small></span>`}
           </div>
           ${open ? `<div class="manual ${st}"><span class="k">手で</span><input id="man-q" type="number" inputmode="numeric" min="1" value="${Math.max(1, r.qty - got)}"><button class="btn small" data-man-add="${esc(r.order)}-${r.line}">追加</button><button class="btn small" data-man-undo="${esc(r.order)}-${r.line}">1つ取消</button></div>` : ''}`; }).join('')}
-      </div>`; }).join('') || '<div class="card k">この納期・ドライバーの行はありません</div>'}
-    <button class="btn small" id="reset" style="align-self:flex-start">この納期・ドライバーの読み取りをやり直す</button>
+      </div>`; }).join('') || `<div class="card k">この納期・ドライバーの${TABNAME[S.tab]}の行はありません</div>`}
+    <button class="btn small" id="reset" style="align-self:flex-start">この納期・ドライバーの${TABNAME[S.tab]}の読み取りをやり直す</button>
     ${debugCard()}
     <button class="btn primary fab" id="open-scan">カメラで読み取る</button>`;
   bind();
@@ -133,9 +147,17 @@ function bind() {
       const dates = [...new Set(rows.map(r => r.date))].sort();
       const now = new Date(), today = `${now.getFullYear()}/${String(now.getMonth()+1).padStart(2,'0')}/${String(now.getDate()).padStart(2,'0')}`;
       S.date = dates.includes(today) ? today : dates[dates.length - 1]; S.driver = '';
+      if (!S.rows.some(r => r.date === S.date && inTab(r))) S.date = dateForTab(S.tab);
       save(); render(); toast(`${rows.length}行を読み込みました`);
     } catch (e) { toast(e.message); }
   };
+  document.querySelectorAll('[data-tab]').forEach(el => el.onclick = () => {
+    if (S.tab === el.dataset.tab) return;
+    S.tab = el.dataset.tab; S.date = dateForTab(S.tab); S.open = null;
+    // 同じドライバーの分がそのタブにもあれば、ドライバーはそのまま
+    if (S.driver && !current().length) S.driver = '';
+    save(); render();
+  });
   const sd = $('sel-date'); if (sd) sd.onchange = () => { S.date = sd.value; S.driver = ''; S.open = null; save(); render(); };
   const sv = $('sel-driver'); if (sv) sv.onchange = () => { S.driver = sv.value; S.open = null; save(); render(); };
   document.querySelectorAll('[data-open]').forEach(el => el.onclick = () => { S.open = S.open === el.dataset.open ? null : el.dataset.open; render(); });
@@ -161,6 +183,9 @@ function judge(r) {
     const got = (tally()[`${r.order}-${r.line}`] || 0) + r.qty;
     return { ok: true, hit, got, over: got > hit.qty };
   }
+  // 同じ納期・ドライバーで、もう片方のタブにある荷物
+  const other = S.rows.find(x => x.order === r.order && x.line === r.line && x.date === S.date && !inTab(x) && (!S.driver || x.driver === S.driver));
+  if (other) { const o = isYoi(other) ? 'yoi' : 'nohin'; return { ok: false, msg: `${TABNAME[o]}の荷物です（上の「${TABNAME[o]}」タブに切り替えて読んでください）` }; }
   const any = S.rows.find(x => x.order === r.order);
   if (any) {
     const sameOrder = list.some(x => x.order === r.order);

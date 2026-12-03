@@ -56,6 +56,10 @@ select.inp{border:1px solid var(--line);background:var(--surface);border-radius:
 .ln.done{background:var(--ok-soft)} .ln.over{background:var(--bad-soft)} .ln.part{background:var(--warn-soft)}
 .manual{display:flex;gap:6px;align-items:center;padding:0 14px 10px 52px}
 .manual input{width:80px;border:1px solid var(--line);border-radius:8px;padding:6px 8px;background:var(--surface)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--sunk);border:1px solid var(--line);border-radius:14px;padding:4px}
+.tab{border:0;background:transparent;border-radius:10px;min-height:48px;font-size:17px;font-weight:700;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:8px}
+.tab small{font-size:12px;font-weight:400}
+.tab[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .fab{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom) + 16px);width:min(530px,calc(100% - 28px));min-height:60px;font-size:18px;z-index:5;box-shadow:0 8px 24px rgba(0,0,0,.18)}
 /* カメラ画面 */
 .scan{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column;overflow:hidden}
@@ -98,7 +102,7 @@ select.inp{border:1px solid var(--line);background:var(--surface);border-radius:
 <div class="toast" id="toast" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
-<script src="ocr.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="ocr.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
