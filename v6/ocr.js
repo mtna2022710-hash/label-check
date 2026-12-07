@@ -209,7 +209,8 @@ const LabelOCR = (() => {
       // まず数字の形で読む。データにある受注番号と一致すれば、重い文字読み取りは省く
       const os = readInk(sliceCols(tb, x0, box[0]), 0.3, 120);
       if (os) shapeOrder = os.digits;
-      if (!(opts.known && opts.known.has(shapeOrder))) {
+      // 似た番号（1桁違い）がデータにあるときは、形が一致しても文字読み取りでも確かめる
+      if (!(opts.known && opts.known.has(shapeOrder)) || (opts.twins && opts.twins.has(shapeOrder))) {
         rawOrder = await ocrDigits(binToCanvas(tb, x0, box[0]));
         const m = rawOrder.match(/\d{9}/); if (m) order = m[0];
       }

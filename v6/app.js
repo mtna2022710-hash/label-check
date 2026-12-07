@@ -285,7 +285,7 @@ async function loop() {
       lastW = c.width;
       try {
         const sh = await LabelOCR.readSheet(c);
-        if (sh) handleSheet(sh); else handle(await LabelOCR.readLabel(c, null, { known: knownSet() }));
+        if (sh) handleSheet(sh); else handle(await LabelOCR.readLabel(c, null, { known: knownSet(), twins: twinSet() }));
         fails = 0;
       }
       catch (e) { console.error(e); if (++fails >= 5) { fails = 0; await restartCamera(); } }
@@ -311,11 +311,18 @@ async function restartCamera() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && running) { const v = $('video'); v.play().catch(() => {}); } });
 // 読んだ数字の並びに、データにある受注番号が含まれていればそれを使う（罫線が数字に読まれても大丈夫なように）
+// 数字の形での読み（shapeOrder）と文字読み取り（orderDigits）が、別々の受注番号を指したら決めない。
+// 1桁違いの受注番号がデータにある（＝似た番号がある）ときは、2つの読み方がそろったときだけ決める。
 function resolveOrder(r) {
   const K = knownOrders();
-  const reads = [r.shapeOrder, r.orderDigits].filter(Boolean);
-  const exact = K.find(o => reads.includes(o)) || K.find(o => reads.some(x => x.includes(o)));
-  if (exact) { r.order = exact; r.orderHow = 'exact'; return r; }
+  const kOf = x => !x ? null : K.includes(x) ? x : (K.find(o => x.includes(o)) || null);
+  const a = kOf(r.shapeOrder), b = kOf(r.orderDigits);
+  if (a && b && a !== b) { r.order = null; r.orderHow = 'conflict'; r.twinOf = `${a}か${b}`; return r; }
+  const exact = a || b;
+  if (exact) {
+    if (twinSet().has(exact) && !(a === exact && b === exact)) { r.order = null; r.orderHow = 'twin'; r.twinOf = exact; return r; }
+    r.order = exact; r.orderHow = 'exact'; return r;
+  }
   // 1〜2桁の読み違いなら、データにある受注番号のうち一番近いもの（ほかと紛れないときだけ）
   const cands = [r.shapeOrder, r.orderDigits].filter(x => x && x.length >= 7 && x.length <= 11);
   let best = null, second = 99;
@@ -325,8 +332,8 @@ function resolveOrder(r) {
     if (!best || d < best.d) { if (best && best.o !== o) second = Math.min(second, best.d); best = { o, d }; }
     else if (o !== best.o) second = Math.min(second, d);
   }
-  if (best && best.d <= 2 && second >= best.d + 2) { r.order = best.o; r.orderHow = 'near'; }
-  else if (!exact) r.order = null;
+  if (best && best.d <= 2 && second >= best.d + 2 && !twinSet().has(best.o)) { r.order = best.o; r.orderHow = 'near'; }
+  else r.order = null;
   return r;
 }
 function lev(a, b) {
@@ -338,6 +345,17 @@ function lev(a, b) {
 let KO = null, KOsrc = null;
 let KS = null, KSsrc = null;
 function knownSet() { if (KSsrc !== S.rows) { KSsrc = S.rows; KS = new Set(knownOrders()); } return KS; }
+// 1桁だけ違う受注番号がほかにもある番号（読み違いで取り違えやすい）
+let TW = null, TWsrc = null;
+function twinSet() {
+  if (TWsrc === S.rows) return TW; TWsrc = S.rows; TW = new Set(); const K = knownOrders();
+  for (let i = 0; i < K.length; i++) for (let j = i + 1; j < K.length; j++) {
+    const x = K[i], y = K[j]; if (x.length !== y.length) continue;
+    let d = 0; for (let k = 0; k < x.length && d < 2; k++) if (x[k] !== y[k]) d++;
+    if (d === 1) { TW.add(x); TW.add(y); }
+  }
+  return TW;
+}
 function knownOrders() { if (KOsrc !== S.rows) { KOsrc = S.rows; KO = [...new Set(S.rows.map(x => x.order))].filter(o => /^\d{6,}$/.test(o)); } return KO; }
 function handle(r) {
   const raw = `読み：受注 ${r.shapeOrder || '―'} / ${r.orderDigits || '―'}・行 ${r.line ?? '―'}・入数 ${r.qty ?? '―'}（${lastW}px・${vidInfo()}）`;
@@ -347,7 +365,7 @@ function handle(r) {
   if (!r.order || !r.line) {
     emptyCount++; if (emptyCount >= 2) { lastKey = null; guide.classList.remove('hit'); }
     pending = null; stable = 0;
-    if (!$('result').dataset.sticky) setHint(r.order ? `受注番号 ${r.order} … 行番号を読んでいます` : 'ラベルか、添付用のバーコードを枠に合わせてください');
+    if (!$('result').dataset.sticky) setHint(r.order ? `受注番号 ${r.order} … 行番号を読んでいます` : r.twinOf ? `似た受注番号があるので確かめています…（${r.twinOf}）` : 'ラベルか、添付用のバーコードを枠に合わせてください');
     return;
   }
   emptyCount = 0;
@@ -356,7 +374,7 @@ function handle(r) {
   if (lastKey && key.startsWith(lastKey.split('-').slice(0,2).join('-') + '-')) { setHint('読み取り済み。次のラベルへ（同じラベルをもう一度数えるときは、いったん枠から外す）'); return; }
   if (r.qty == null) { setHint(`受注番号 ${r.order}・行${r.line} … 入数を読んでいます`); partial++; if (partial >= 4) askQty(r); return; }
   partial = 0;
-  if (stable < 2) { setHint(`受注番号 ${r.order}・行${r.line}・入数 ${r.qty} を確認中…`); return; }
+  if (stable < (twinSet().has(r.order) ? 3 : 2)) { setHint(`受注番号 ${r.order}・行${r.line}・入数 ${r.qty} を確認中…`); return; }
   const j = judge(r);
   if (!j.ok) {
     // まちがいの警告は、3回続けて同じ読みのときだけ。ラベルはロックしない（正しく読めたらすぐ数える）
